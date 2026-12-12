@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Thumper wordmark options</title>
+<style>
+  body { margin: 0; background: #efd8b6; color: #3b2a20; font: 12px/1.4 Inter, system-ui, sans-serif; }
+  .opt { padding: 44px 48px 36px; border-bottom: 1px solid rgba(59,42,32,.14); }
+  .label { letter-spacing: .16em; text-transform: uppercase; opacity: .6; margin-bottom: 22px; }
+  .big svg { height: 64px; display: block; }
+  .small { margin-top: 26px; display: flex; gap: 40px; align-items: center; }
+  .small svg { height: 13px; display: block; }
+  .dark { background: #3b2a20; color: #f2e2c8; padding: 10px 14px; border-radius: 8px; }
+</style></head>
+<body><div id="root"></div>
+<script type="module">
+  import { wordmarkSVG } from './src/wordmark.js';
+  const names = { thin: 'A — Thin', glyph: 'B — Glyph', sign: 'C — Sign' };
+  document.getElementById('root').innerHTML = Object.entries(names).map(([k, n]) => `
+    <section class="opt"><div class="label">${n}</div>
+      <div class="big">${wordmarkSVG('THUMPER', k)}</div>
+      <div class="small"><span>${wordmarkSVG('THUMPER', k)}</span><span class="dark">${wordmarkSVG('THUMPER', k)}</span></div>
+    </section>`).join('');
+</script></body></html>
