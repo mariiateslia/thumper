@@ -70,7 +70,7 @@ function World({ game }) {
         ray.setFromCamera(ndc, camera);
         const p = pickGround(ray.ray);
         if (p) game.plant(p.x, p.z);
-      } else if (game.phase === 'calling') {
+      } else if (game.phase === 'calling' || game.phase === 'listen') {
         game.tap();
       }
     };
@@ -102,6 +102,14 @@ function World({ game }) {
         audio.thump(ev.q);
         particles.burst(T.x, T.y + 0.05, T.z, 0.45, 40, 2.2, 0.8);
         if (ev.q < 0.35) state.wobble = 1;
+      } else if (ev.type === 'pulse') {
+        // the worm drums the tempo: a deep knock and a puff of sand over it
+        audio.drum();
+        const hy = baseHeight(ev.x, ev.z);
+        particles.burst(ev.x, hy, ev.z, 1.6, 90, 3.5, 1.6);
+        state.pulse = 1;
+      } else if (ev.type === 'lost') {
+        audio.rumble(0.15);
       } else if (ev.type === 'swell') {
         audio.rumble(1.4);
       } else if (ev.type === 'breach') {
@@ -128,7 +136,7 @@ function World({ game }) {
     }
 
     // ---- trail and head mound ----
-    const calling = game.phase === 'calling' || game.phase === 'swell';
+    const calling = game.isRoaming() || game.phase === 'swell';
     state.trailFade = calling ? Math.min(1, state.trailFade + dt * 2) : Math.max(0, state.trailFade - dt * (game.phase === 'idle' ? 2 : 0.25));
     const e = game.energy;
     for (let i = 0; i < TRAIL; i++) {
@@ -140,13 +148,14 @@ function World({ game }) {
       v.z = state.trailFade * (0.75 * Math.pow(1 - k, 1.2) + 0.1) * (game.phase === 'breach' || game.phase === 'done' ? 0.6 : 1);
       v.w = 1.5 + 0.7 * k;
     }
-    u.uHead.value.set(game.head.x, game.head.y, game.phase === 'calling' ? state.trailFade * (0.35 + 0.75 * e) : 0, 2.2 + e * 0.8);
+    state.pulse = Math.max(0, (state.pulse || 0) - dt * 3);
+    u.uHead.value.set(game.head.x, game.head.y, game.isRoaming() ? state.trailFade * (0.35 + 0.75 * e) + 0.9 * state.pulse : 0, 2.2 + e * 0.8);
     u.uThumper.value.set(T.x, T.z, game.swell, game.time);
     u.uThumps.value.fromArray(game.thumpAges);
     game.craters.forEach((c, i) => u.uCraters.value[i].set(c.x, c.z, c.r, c.d));
 
     // sand kicked up over the moving head
-    if (game.phase === 'calling' && e > 0.05) {
+    if (game.isRoaming() && e > 0.05) {
       state.dustClock += dt * (4 + 26 * e);
       const hx = game.head.x, hz = game.head.y, hy = baseHeight(hx, hz) + 0.6 + e * 0.5;
       while (state.dustClock > 1) {
@@ -155,7 +164,7 @@ function World({ game }) {
         if (rand() < 0.3) particles.dust(hx, hy - 0.3, hz, (rand() - 0.5), 0.6, (rand() - 0.5), 0.8 + e, 0.22, 2.2);
       }
     }
-    const near = game.phase === 'calling' ? Math.max(0, 1 - game.head.distanceTo(new THREE.Vector2(T.x, T.z)) / 60) : 0;
+    const near = game.isRoaming() ? Math.max(0, 1 - game.head.distanceTo(new THREE.Vector2(T.x, T.z)) / 60) : 0;
     if (game.phase === 'calling') audio.rumble((0.1 + near * 0.9) * (0.2 + e));
 
     // ---- thumper ----

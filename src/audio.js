@@ -72,3 +72,24 @@ export function roar() {
   og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(1, t + 0.05); og.gain.exponentialRampToValueAtTime(0.0001, t + 2.2);
   o.connect(og).connect(master); o.start(t); o.stop(t + 2.3);
 }
+
+// the worm's own beat: deeper and softer than the thumper, far away under the sand
+export function drum() {
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(70, t);
+  o.frequency.exponentialRampToValueAtTime(32, t + 0.3);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(1, t + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+  o.connect(g).connect(master);
+  o.start(t); o.stop(t + 0.55);
+  const n = ctx.createBufferSource(); n.buffer = noiseBuf;
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 240;
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.6, t); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+  n.connect(lp).connect(ng).connect(master);
+  n.start(t, Math.random()); n.stop(t + 0.4);
+}

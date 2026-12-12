@@ -10,7 +10,7 @@ const FPS = Number(process.argv[2] || 60);
 const OUT = process.argv[3] || 'thumper.mp4';
 const SNAP = process.env.SNAP ? process.env.SNAP.split(',').map(Number) : null;
 const W = Number(process.env.W || 960), H = Number(process.env.H || 540), SCALE = 2, PORT = 5204;
-const BEAT = Number(process.env.BEAT || 0.56);
+const BEAT = Number(process.env.BEAT || 0.75); // level 1 is 80 BPM
 const MISS = process.env.MISS ? Number(process.env.MISS) : -1;
 
 // ---- script (seconds) ----
@@ -60,7 +60,7 @@ for (let f = 0; f < total; f++) {
     planted = true;
     await page.mouse.click(W * PLANT_XY[0], H * PLANT_XY[1]);
   }
-  if (phase === 'calling' && t >= nextTap) {
+  if ((phase === 'calling' || phase === 'listen') && t >= nextTap) {
     const jitter = tapN === MISS ? BEAT * 0.45 : 0;
     await page.mouse.click(W * 0.5 + 40, H * 0.75);
     tapN++;

@@ -14,8 +14,8 @@ body { overscroll-behavior: none; touch-action: manipulation; user-select: none;
 
 .app { position: fixed; inset: 0; }
 .scene { position: absolute !important; inset: 0; cursor: crosshair; }
-.app[data-phase='calling'] .scene { cursor: pointer; }
-.app[data-phase='breach'] .scene, .app[data-phase='swell'] .scene, .app[data-phase='done'] .scene { cursor: default; }
+.app[data-phase='calling'] .scene, .app[data-phase='listen'] .scene { cursor: pointer; }
+.app[data-phase='breach'] .scene, .app[data-phase='swell'] .scene, .app[data-phase='done'] .scene, .app[data-phase='lost'] .scene { cursor: default; }
 
 .top {
   position: absolute; top: 0; left: 0; right: 0;
@@ -56,6 +56,11 @@ body { overscroll-behavior: none; touch-action: manipulation; user-select: none;
 .title { font-size: 22px; font-weight: 500; letter-spacing: -0.01em; transition: color 0.3s; }
 .title.warn { color: var(--spice); }
 .hint { font-size: 13px; color: var(--ink-2); }
+.count { display: flex; gap: 10px; margin-top: 6px; }
+.count span { width: 8px; height: 8px; border-radius: 50%; background: var(--ink); opacity: 0.18; transition: opacity 0.12s, transform 0.12s; }
+.count span.on { opacity: 0.9; transform: scale(1.15); }
+.v.bpm { transition: color 0.2s; min-width: 92px; }
+.v.bpm.off { color: var(--spice); }
 
 .hud {
   position: absolute; left: 50%; bottom: max(28px, env(safe-area-inset-bottom));

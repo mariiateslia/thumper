@@ -19,12 +19,24 @@ function mulberry32(seed) {
 const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
 const smooth = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
 
+// tempo the worm asks for at each level, in beats per minute
+export const levelBpm = (level) => 80 + 15 * (level - 1);
+const COUNT_IN = 4;       // beats the worm drums before you take over
+const WINDOW = 10;        // BPM either side of the target that still counts as on the beat
+const BEST_KEY = 'thumper.best';
+const loadBest = () => { try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch { return 0; } };
+
 export function createGame() {
   const listeners = new Set();
   const g = {
     time: 0,
     round: 0,
-    phase: 'idle', // idle → calling → swell → breach → done
+    phase: 'idle', // idle → listen → calling → (swell → breach → done) | lost
+    level: 1,
+    best: loadBest(),
+    interest: 1,     // drops with bad beats and silence; at zero the worm leaves
+    callStart: 0,
+    lostShown: false,
     phaseTime: 0,
     thumper: new THREE.Vector3(0, -100, 0),
     plantTime: -10,
@@ -55,27 +67,52 @@ export function createGame() {
   g.subscribe = (l) => { listeners.add(l); return () => listeners.delete(l); };
   g.snapshot = () => {
     if (!snap) {
-      const scored = g.taps.slice(2);
       snap = {
         phase: g.phase,
+        level: g.level,
+        target: levelBpm(g.level),
+        best: g.best,
         beats: g.taps.length,
-        rhythm: scored.length ? Math.round((100 * scored.reduce((a, b) => a + b.q, 0)) / scored.length) : null,
+        bpm: currentBpm(),
         lastQ: g.taps.slice(-8).map((t) => t.q),
         distance: Math.round(g.head.distanceTo(new THREE.Vector2(g.thumper.x, g.thumper.z)) * METERS),
         offBeat: g.time - g.offBeatAt < 1.4,
+        drift: g.drift,
+        interest: g.interest,
+        countBeat: g.countBeat,
+        lostShown: g.lostShown,
         result: g.result,
       };
     }
     return snap;
   };
   let uiClock = 0;
+  const interval = () => 60 / levelBpm(g.level);
+  g.drift = 0; // -1 too slow, +1 too fast, 0 on tempo
+  g.countBeat = 0;
+  // average tempo of the last few taps
+  function currentBpm() {
+    const t = g.taps;
+    if (t.length < 2) return null;
+    const ivs = [];
+    for (let i = Math.max(1, t.length - 4); i < t.length; i++) {
+      const iv = t[i].t - t[i - 1].t;
+      if (iv < 2.5 * interval()) ivs.push(iv);
+    }
+    if (!ivs.length) return null;
+    return Math.round(60 / (ivs.reduce((a, b) => a + b, 0) / ivs.length));
+  }
 
   function setPhase(p) { g.phase = p; g.phaseTime = 0; emit(); }
 
+  // after a win, the next level; after a loss, back to the start
   g.reset = () => {
+    if (g.phase === 'done') g.level++;
+    else g.level = 1;
     g.round++;
     g.rand = mulberry32(7 + g.round * 101);
     g.taps = []; g.energy = 0; g.confusion = 0; g.result = null; g.swell = 0;
+    g.interest = 1; g.drift = 0; g.lostShown = false; g.countBeat = 0;
     g.thumper.set(0, -100, 0);
     g.trail = []; g.path = null;
     g.events.push({ type: 'reset' });
@@ -97,33 +134,48 @@ export function createGame() {
     g.thumpAges = [99, 99, 99, 99];
     g.craters.forEach((c) => (c.d = 0));
     g.events.push({ type: 'plant', x, z });
-    setPhase('calling');
+    g.interest = 1; g.drift = 0; g.countBeat = 0; g.lostShown = false;
+    setPhase('listen');
     return true;
   };
 
   g.tap = () => {
-    if (g.phase !== 'calling') return;
+    // taps during the count-in already count: playing along is the point
+    if (g.phase !== 'calling' && g.phase !== 'listen') return;
     const t = g.time;
     const prev = g.taps;
+    // a double tap is one beat
+    if (prev.length && t - prev[prev.length - 1].t < 0.15) return;
+    const target = interval();
     let q = 0.7;
-    if (prev.length && t - prev[prev.length - 1].t > 1.8) {
-      // a long pause starts the rhythm over
-      q = 0.5;
-    } else if (prev.length >= 2) {
-      const ivs = [];
-      for (let i = Math.max(1, prev.length - 4); i < prev.length; i++) ivs.push(prev[i].t - prev[i - 1].t);
-      const avg = ivs.reduce((a, b) => a + b, 0) / ivs.length;
-      const iv = t - prev[prev.length - 1].t;
-      if (iv < 0.22) q = 0;
-      else q = clamp(1 - Math.abs(iv - avg) / avg / 0.24, 0, 1);
+    if (!prev.length || t - prev[prev.length - 1].t > 2.5 * target) {
+      // the first beat, or the first after a long pause, has nothing to compare with
+      q = 0.6;
+      g.drift = 0;
+    } else {
+      // judge the tempo over the last few beats, so one shaky tap is forgiven
+      const ivs = [t - prev[prev.length - 1].t];
+      for (let i = prev.length - 1; i > 0 && ivs.length < 3; i--) {
+        const iv = prev[i].t - prev[i - 1].t;
+        if (iv > 2.5 * target) break;
+        ivs.push(iv);
+      }
+      const bpm = 60 / (ivs.reduce((a, b) => a + b, 0) / ivs.length);
+      const diff = Math.abs(bpm - levelBpm(g.level));
+      // within 5 BPM is perfect, up to 10 still counts, beyond that it is off
+      q = diff <= WINDOW / 2 ? 1 : diff <= WINDOW ? 1 - 0.6 * (diff - WINDOW / 2) / (WINDOW / 2) : 0;
+      g.drift = diff <= WINDOW / 2 ? 0 : bpm > levelBpm(g.level) ? 1 : -1;
     }
     g.taps.push({ t, q });
-    if (q >= 0.35 || g.taps.length <= 2) {
-      g.energy = Math.min(1, g.energy + 0.14 + 0.3 * q);
+    if (q >= 0.35) {
+      g.energy = Math.min(1, g.energy + 0.1 + 0.3 * q);
+      g.interest = Math.min(1, g.interest + 0.12);
     } else {
-      g.energy *= 0.35;
+      g.energy *= 0.45;
       g.confusion = 1;
       g.offBeatAt = t;
+      // mistakes while it is still drumming the tempo are forgiven
+      if (g.phase === 'calling') g.interest -= 0.25;
     }
     g.thumpAges.pop(); g.thumpAges.unshift(0);
     g.events.push({ type: 'thump', q });
@@ -168,6 +220,7 @@ export function createGame() {
     const vb = ((c - b) / HANG) * DIVE; // keep the speed continuous
     return c + vb * u + (e - c - vb) * u * u;
   };
+  g.isRoaming = () => g.phase === 'listen' || g.phase === 'calling' || g.phase === 'lost';
   g.mouthOpen = (t) => smooth((t - 0.55) / 1.1) * (1 - 0.92 * smooth((t - RISE - HANG - 0.1) / 0.9));
   g.breachLength = RISE + HANG + DIVE;
 
@@ -176,10 +229,46 @@ export function createGame() {
     g.phaseTime += dt;
     g.shake = Math.max(0, g.shake - dt * 1.6);
     for (let i = 0; i < 4; i++) g.thumpAges[i] += dt;
-    for (const c of g.craters) if (g.phase === 'idle' || g.phase === 'calling') c.d = Math.max(0, c.d - dt * 0.4);
+    for (const c of g.craters) if (g.phase === 'idle' || g.phase === 'listen' || g.phase === 'calling') c.d = Math.max(0, c.d - dt * 0.4);
 
+    if (g.phase === 'listen') {
+      // the worm drums the tempo from under the horizon
+      const beat = Math.floor(g.phaseTime / interval());
+      if (beat >= 1 && beat > g.countBeat) {
+        g.countBeat = beat;
+        if (beat <= COUNT_IN) g.events.push({ type: 'pulse', x: g.head.x, z: g.head.y, n: beat });
+        emit();
+      }
+      if (g.phaseTime >= (COUNT_IN + 0.6) * interval()) {
+        g.callStart = g.time;
+        setPhase('calling');
+      }
+    } else if (g.phase === 'lost') {
+      // it turns away and sinks off towards the horizon
+      const away = Math.atan2(g.head.y - g.thumper.z, g.head.x - g.thumper.x);
+      let diff = Math.atan2(Math.sin(away - g.heading), Math.cos(away - g.heading));
+      g.heading += clamp(diff, -1.6 * dt, 1.6 * dt);
+      g.energy = Math.max(0.35, g.energy - dt * 0.2);
+      const step = 7 * dt;
+      g.head.x += Math.cos(g.heading) * step;
+      g.head.y += Math.sin(g.heading) * step;
+      g.sinceTrail += step;
+      if (g.sinceTrail >= TRAIL_STEP) { g.sinceTrail = 0; g.trail.pop(); g.trail.unshift(new THREE.Vector2(g.head.x, g.head.y)); }
+      g.trail[0].copy(g.head);
+      if (!g.lostShown && g.phaseTime > 1.8) { g.lostShown = true; emit(); }
+    }
     if (g.phase === 'calling') {
       g.energy = Math.max(0, g.energy - dt * 0.3);
+      // silence bores it, once you have started
+      const last = g.taps.length ? g.taps[g.taps.length - 1].t : Infinity;
+      if (g.time - last > 2.2 * interval()) g.interest -= dt * 0.45;
+      if (g.interest <= 0) {
+        g.interest = 0;
+        g.result = { won: false, level: g.level, best: g.best };
+        g.events.push({ type: 'lost' });
+        setPhase('lost');
+        return;
+      }
       g.confusion = Math.max(0, g.confusion - dt * 0.7);
       const tx = g.thumper.x, tz = g.thumper.z;
       const dist = Math.hypot(tx - g.head.x, tz - g.head.y);
@@ -217,11 +306,19 @@ export function createGame() {
         g.craters[1] = { x: ex.x, z: ex.z, r: WORM.R * 1.9, d: 0 };
         g.events.push({ type: 'breach' });
         g.shake = 1;
-        const scored = g.taps.slice(2);
+        const ivs = [];
+        for (let i = 1; i < g.taps.length; i++) { const iv = g.taps[i].t - g.taps[i - 1].t; if (iv < 2.5 * interval()) ivs.push(iv); }
+        const newBest = g.level > g.best;
+        if (newBest) { g.best = g.level; try { localStorage.setItem(BEST_KEY, String(g.best)); } catch { /* private mode */ } }
         g.result = {
+          won: true,
+          level: g.level,
+          target: levelBpm(g.level),
+          bpm: ivs.length ? Math.round(60 / (ivs.reduce((a, b) => a + b, 0) / ivs.length)) : levelBpm(g.level),
           beats: g.taps.length,
-          rhythm: scored.length ? Math.round((100 * scored.reduce((a, b) => a + b.q, 0)) / scored.length) : 100,
-          seconds: g.time - g.plantTime,
+          seconds: g.time - g.callStart,
+          best: g.best,
+          newBest,
         };
         setPhase('breach');
       }

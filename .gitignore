@@ -2,3 +2,7 @@ node_modules
 dist
 *.mp4
 .DS_Store
+worm-concepts.png
+tools/*
+!tools/process.mjs
+worm-3d-preview.jpg

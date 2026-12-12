@@ -1,6 +1,7 @@
 // An original desert worm, built in code: a ringed body that follows a 3D path,
 // and a head that is a closed nose of five plates which opens into a mouth lined with teeth.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 export const WORM = { R: 2.15, L: 46, rings: 220, sides: 40, petals: 5 };
 
@@ -8,9 +9,20 @@ const BODY = new THREE.Color('#9b8370');
 const GROOVE = new THREE.Color('#5b473b');
 const DUST = new THREE.Color('#c9ab88');
 
+// The sculpted head (generated in Magnific from our own concept, cleaned by tools/process.mjs):
+// mouth along +Y, back section centred on the origin. In its units the hide sits at radius ~1.38,
+// the mouth rim at y ~3.3 and the back end at y ~-0.5.
+const HEAD = { radius: 1.38, rim: 3.3, back: -0.5 };
+const HEAD_SCALE = (WORM.R * 0.92) / HEAD.radius; // its plates stand proud of the hide, so a touch under the body radius
+const HEAD_LEN = (HEAD.rim - HEAD.back) * HEAD_SCALE; // body length it covers, in scene units
+const HEAD_RING = Math.round((HEAD_LEN / WORM.L) * (WORM.rings - 1));
+
 function radiusAt(t) {
   // t: 0 at the head, 1 at the tail
   let r = WORM.R;
+  // tucked inside the sculpted head
+  const tHead = HEAD_RING / (WORM.rings - 1);
+  if (t < tHead) r *= 0.7 + 0.3 * Math.min(1, Math.max(0, (t - tHead + 0.03) / 0.03));
   if (t > 0.5) { const k = (t - 0.5) / 0.5; r *= 1 - 0.97 * Math.pow(k, 1.6); }
   return r;
 }
@@ -20,26 +32,31 @@ function plateAt(t) {
 }
 
 function bodyGeometry() {
-  const { rings, sides } = WORM;
+  const { rings, sides, L, R } = WORM;
+  const cols = sides + 1; // the last column repeats the first, so the texture has a clean seam
   const geo = new THREE.BufferGeometry();
-  const pos = new Float32Array(rings * sides * 3);
-  const nrm = new Float32Array(rings * sides * 3);
-  const col = new Float32Array(rings * sides * 3);
+  const pos = new Float32Array(rings * cols * 3);
+  const nrm = new Float32Array(rings * cols * 3);
+  const col = new Float32Array(rings * cols * 3);
+  const uv = new Float32Array(rings * cols * 2);
   const c = new THREE.Color();
+  const around = 3, tile = (2 * Math.PI * R) / around;
   for (let i = 0; i < rings; i++) {
     const t = i / (rings - 1);
     const p = plateAt(t);
-    for (let j = 0; j < sides; j++) {
+    for (let j = 0; j < cols; j++) {
       const top = 0.5 + 0.5 * Math.cos((j / sides) * Math.PI * 2);
       c.copy(GROOVE).lerp(BODY, 0.25 + 0.75 * p).lerp(DUST, 0.18 * top * p);
-      c.toArray(col, (i * sides + j) * 3);
+      c.toArray(col, (i * cols + j) * 3);
+      uv[(i * cols + j) * 2] = (j / sides) * around;
+      uv[(i * cols + j) * 2 + 1] = (t * L) / tile;
     }
   }
   const idx = [];
   for (let i = 0; i < rings - 1; i++) {
     for (let j = 0; j < sides; j++) {
-      const a = i * sides + j, b = i * sides + ((j + 1) % sides);
-      const c2 = a + sides, d = b + sides;
+      const a = i * cols + j, b = a + 1;
+      const c2 = a + cols, d = b + cols;
       idx.push(a, c2, b, b, c2, d);
     }
   }
@@ -47,6 +64,7 @@ function bodyGeometry() {
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   return geo;
 }
 
@@ -87,6 +105,18 @@ function petalGeometry(k, inner) {
 export function createWorm() {
   const group = new THREE.Group();
   const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 });
+  // stone grain from the head's own texture, used as detail around the plate colours
+  const skin = new THREE.TextureLoader().load('worm-skin.jpg');
+  skin.colorSpace = THREE.SRGBColorSpace;
+  skin.wrapS = skin.wrapT = THREE.MirroredRepeatWrapping;
+  skin.anisotropy = 4;
+  bodyMat.map = skin;
+  bodyMat.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `
+      vec3 grain = texture2D(map, vMapUv).rgb / vec3(0.27, 0.205, 0.145);
+      diffuseColor.rgb *= mix(vec3(1.0), clamp(grain, 0.0, 2.2), 0.85);
+    `);
+  };
   const body = new THREE.Mesh(bodyGeometry(), bodyMat);
   body.frustumCulled = false;
   group.add(body);
@@ -143,7 +173,19 @@ export function createWorm() {
   head.add(ringTeeth);
   group.visible = false;
 
-  return { group, body, head, petals, lip };
+  const worm = { group, body, head, petals, lip, sculpt: null };
+  new GLTFLoader().load('worm-head.glb', (gltf) => {
+    const sculpt = new THREE.Group();
+    const inner = gltf.scene;
+    inner.scale.setScalar(HEAD_SCALE);
+    inner.position.y = -HEAD.back * HEAD_SCALE; // back end at the group origin
+    inner.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; o.material.roughness = 0.88; } });
+    sculpt.add(inner);
+    group.add(sculpt);
+    worm.sculpt = sculpt;
+    head.visible = false; // the code-built mouth stays as a fallback until the sculpt arrives
+  });
+  return worm;
 }
 
 // ---- posing along a path ----
@@ -179,6 +221,7 @@ function sampleAt(path, s, outP, outT) {
  */
 export function poseWorm(worm, path, h, open, twist = 0) {
   const { rings, sides, L } = WORM;
+  const cols = sides + 1;
   // tail first so the transported frame starts from a stable reference
   for (let i = rings - 1; i >= 0; i--) {
     const t = i / (rings - 1);
@@ -203,11 +246,11 @@ export function poseWorm(worm, path, h, open, twist = 0) {
     const r = radiusAt(t) * (0.95 + 0.05 * plateAt(t)) * (i === 0 ? 1.02 : 1);
     const T = ringT[i], N = ringN[i];
     _b.crossVectors(T, N);
-    for (let j = 0; j < sides; j++) {
+    for (let j = 0; j < cols; j++) {
       const a = (j / sides) * Math.PI * 2;
       const ca = Math.cos(a), sa = Math.sin(a);
       const nx = N.x * ca + _b.x * sa, ny = N.y * ca + _b.y * sa, nz = N.z * ca + _b.z * sa;
-      const o = (i * sides + j) * 3;
+      const o = (i * cols + j) * 3;
       pos[o] = ringP[i].x + nx * r; pos[o + 1] = ringP[i].y + ny * r; pos[o + 2] = ringP[i].z + nz * r;
       nrm[o] = nx; nrm[o + 1] = ny; nrm[o + 2] = nz;
     }
@@ -224,5 +267,19 @@ export function poseWorm(worm, path, h, open, twist = 0) {
   for (const { pivot, axis } of worm.petals) pivot.quaternion.setFromAxisAngle(axis, ang);
   worm.lip.visible = open > 0.05;
   worm.lip.scale.setScalar(Math.max(0.05, open));
+
+  // the sculpted head is rigid: aim it along the last few metres so the mouth leads,
+  // with the body inside it thinned so a bend can't poke through
+  if (worm.sculpt) {
+    _t.copy(ringP[0]).sub(ringP[Math.round(HEAD_RING * 0.6)]).normalize();
+    const back = _p.copy(ringP[0]).addScaledVector(_t, -HEAD_LEN);
+    _n.copy(ringN[0]).sub(_b.copy(_t).multiplyScalar(ringN[0].dot(_t))).normalize();
+    _b.crossVectors(_t, _n);
+    _m.makeBasis(_n, _t, _b.multiplyScalar(-1));
+    worm.sculpt.position.copy(back);
+    worm.sculpt.quaternion.setFromRotationMatrix(_m);
+    const flare = 0.9 + 0.1 * open; // the plates spread a little as it opens
+    worm.sculpt.scale.set(flare, 1, flare);
+  }
   return ringP;
 }
